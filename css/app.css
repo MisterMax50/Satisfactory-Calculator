@@ -1180,6 +1180,33 @@ body {
   stroke-width: 3;
 }
 
+/* Im Spiel genutzte Knoten: Häkchen-Abzeichen oben rechts */
+.map-badge {
+  pointer-events: none;
+}
+
+.map-badge circle {
+  fill: var(--color-text);
+  stroke: var(--color-bg);
+  stroke-width: 1.5;
+}
+
+.map-badge path {
+  fill: none;
+  stroke: var(--color-bg);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.map-use {
+  margin-top: 8px;
+}
+
+.map-use.is-used {
+  border-color: var(--color-accent);
+}
+
 [data-res="Desc_OreIron_C"] { fill: var(--res-iron); background: var(--res-iron); }
 [data-res="Desc_OreCopper_C"] { fill: var(--res-copper); background: var(--res-copper); }
 [data-res="Desc_Stone_C"] { fill: var(--res-stone); background: var(--res-stone); }

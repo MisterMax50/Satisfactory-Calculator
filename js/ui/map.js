@@ -1,5 +1,6 @@
 // map.js — Kartenseite (map.html): Vollbild-Weltkarte (Kartenbild aus data/maptiles) mit allen Rohstoffknoten aus data/mapnodes.js,
-// Filter nach Rohstoff und Reinheit, Zoom/Verschieben, Details mit Förderraten beim Anklicken.
+// Filter nach Rohstoff, Reinheit und Status, Zoom/Verschieben, Details mit Förderraten beim Anklicken,
+// im Spiel genutzte Knoten markieren (gespeichert in localStorage).
 import mapData from "../../data/mapnodes.js";
 import { h, clear } from "./dom.js";
 import { t, formatNumber, formatRate, localName } from "../i18n.js";
@@ -20,6 +21,28 @@ const PAN_STEP = 60;
 const DRAG_THRESHOLD = 3;
 const NODES = mapData.nodes.map(([res, pur, x, y, kind], i) => ({ i, res, pur, x, y, kind }));
 const RESOURCES = [...new Set(NODES.map((n) => n.res))];
+const STATUSES = ["used", "free"];
+const BADGE = 8; // Radius des Häkchen-Abzeichens in Bildschirm-px
+
+// Genutzte Knoten: stabiler Schlüssel aus Rohstoff und Position (unabhängig von der Reihenfolge in mapnodes.js).
+const KEY_USED = "sfcalc.mapUsed";
+const nodeKey = (n) => `${n.res}@${Math.round(n.x)},${Math.round(n.y)}`;
+function loadUsed() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY_USED));
+    return new Set(Array.isArray(raw) ? raw.filter((k) => typeof k === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+function saveUsed() {
+  try {
+    localStorage.setItem(KEY_USED, JSON.stringify([...used]));
+  } catch {
+    // Speicher nicht verfügbar: Markierung gilt nur für diese Sitzung.
+  }
+}
+const used = loadUsed();
 
 // Sitzungszustand der Karte (nicht gespeichert): Filter (null = folgt dem Plan), Ansicht, gewählter Knoten.
 let filter = null;
@@ -66,9 +89,9 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 /** Standardfilter: Rohstoffe des Plans (IDs aus dem Link), sonst alle; alle Reinheiten. */
 function defaultFilter(planIds) {
-  const used = new Set(planIds || []);
-  const res = RESOURCES.filter((id) => used.has(id));
-  return { res: new Set(res.length ? res : RESOURCES), pur: new Set(PURITIES), auto: true };
+  const inPlan = new Set(planIds || []);
+  const res = RESOURCES.filter((id) => inPlan.has(id));
+  return { res: new Set(res.length ? res : RESOURCES), pur: new Set(PURITIES), status: new Set(STATUSES), auto: true };
 }
 
 /** Förderraten je passender Anlage bei 100 % Takt für einen Knoten (Geysire: keine). */
@@ -81,12 +104,14 @@ function rates(n, data) {
     .map((ex) => [localName(ex) || ex.id, ex.ratePerMin * PURITY_FACTORS[n.pur]]);
 }
 
-function details(n, data, close) {
+function details(n, data, close, toggleUsed) {
+  const isUsed = used.has(nodeKey(n));
   const form = data.items[n.res] ? data.items[n.res].form : "solid";
   const facts = [
     [t("map.kind"), kindName(n.kind)],
     [t("raw.purity"), t(`purity.${n.pur}`)],
     [t("map.coords"), `x ${formatNumber(n.x)} m · y ${formatNumber(n.y)} m`],
+    [t("map.status"), t(isUsed ? "map.status.used" : "map.status.free")],
     ...rates(n, data).map(([name, rate]) => [name, formatRate(rate, form)]),
   ];
   return [
@@ -97,6 +122,11 @@ function details(n, data, close) {
       h("button", { type: "button", class: "btn flow-btn", onclick: close }, t("flow.close")),
     ),
     h("dl", { class: "flow-details-facts" }, facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+    h(
+      "button",
+      { type: "button", class: `btn flow-btn map-use${isUsed ? " is-used" : ""}`, "aria-pressed": String(isUsed), title: t("map.useHint"), onclick: toggleUsed },
+      t(isUsed ? "map.unmark" : "map.mark"),
+    ),
   ];
 }
 
@@ -124,6 +154,15 @@ export function mapView(planIds, data) {
   );
   // Spiel-Icon über dem farbigen Kreis; Klicks gehen an den Kreis (data-i).
   const icons = order.map((n) => s("image", { class: "map-icon", href: iconUrl(n.res) }));
+  // Häkchen für genutzte Knoten, oben rechts am Kreis; in Bildschirm-px gezeichnet, apply() setzt Lage und Maßstab.
+  const badges = order.map(() =>
+    s(
+      "g",
+      { class: "map-badge" },
+      s("circle", { r: BADGE }),
+      s("path", { d: `M ${-BADGE * 0.45} 0 L ${-BADGE * 0.1} ${BADGE * 0.4} L ${BADGE * 0.5} ${-BADGE * 0.4}` }),
+    ),
+  );
   const scene = s(
     "g",
     {},
@@ -131,6 +170,7 @@ export function mapView(planIds, data) {
     tiles(),
     grid,
     s("g", {}, dots.flatMap((c, j) => [c, icons[j]])),
+    s("g", {}, badges), // eigene Ebene, damit Nachbarknoten die Häkchen nicht verdecken
   );
   const svg = s("svg", { class: "flow-svg", width: "100%", height: "100%" }, scene);
   const viewport = h("div", { class: "flow-viewport", tabindex: "0", role: "group", "aria-label": t("map.label"), "data-fkey": "map-graph" });
@@ -153,16 +193,33 @@ export function mapView(planIds, data) {
   const panel = h("section", { class: "flow-details map-panel", "aria-live": "polite" });
 
   // Sichtbarkeit nach Filter, Zähler.
-  const visible = (n) => filter.res.has(n.res) && filter.pur.has(n.pur);
+  const isUsed = (n) => used.has(nodeKey(n));
+  const visible = (n) => filter.res.has(n.res) && filter.pur.has(n.pur) && filter.status.has(isUsed(n) ? "used" : "free");
+  const statusCounts = new Map(STATUSES.map((st) => [st, h("span", {})]));
   const applyFilter = () => {
     let shown = 0;
     dots.forEach((c, j) => {
-      const on = visible(order[j]);
+      const n = order[j];
+      const on = visible(n);
       c.style.display = on ? "" : "none";
       icons[j].style.display = c.style.display;
+      c.classList.toggle("is-used", isUsed(n));
+      badges[j].style.display = on && isUsed(n) ? "" : "none";
       if (on) shown++;
     });
+    const nUsed = NODES.filter(isUsed).length;
+    statusCounts.get("used").textContent = ` (${formatNumber(nUsed)})`;
+    statusCounts.get("free").textContent = ` (${formatNumber(NODES.length - nUsed)})`;
     count.textContent = t("map.count", { shown: formatNumber(shown), total: formatNumber(NODES.length) });
+  };
+  // Genutzt-Markierung eines Knotens umschalten und speichern.
+  const toggleUsed = (i) => {
+    const key = nodeKey(NODES[i]);
+    if (used.has(key)) used.delete(key);
+    else used.add(key);
+    saveUsed();
+    applyFilter();
+    if (picked === i) pick(i);
   };
   const toggle = (set, id, on) => {
     if (on) set.add(id);
@@ -194,6 +251,15 @@ export function mapView(planIds, data) {
       `${t(`purity.${p}`)} (${formatNumber(NODES.filter((x) => x.pur === p).length)})`,
     ),
   );
+  const statusList = STATUSES.map((st) =>
+    h(
+      "label",
+      { class: "map-check" },
+      h("input", { type: "checkbox", checked: filter.status.has(st), "data-fkey": `map-status-${st}`, onchange: (e) => toggle(filter.status, st, e.target.checked) }),
+      t(`map.status.${st}`),
+      statusCounts.get(st),
+    ),
+  );
   const filters = h(
     "div",
     { class: "map-filters" },
@@ -211,6 +277,7 @@ export function mapView(planIds, data) {
       h("div", { class: "map-checks" }, resList),
     ),
     h("fieldset", { class: "map-fieldset" }, h("legend", {}, t("raw.purity")), h("div", { class: "map-checks" }, purList)),
+    h("fieldset", { class: "map-fieldset" }, h("legend", {}, t("map.status")), h("div", { class: "map-checks" }, statusList), h("p", { class: "muted small" }, t("map.useHint"))),
   );
 
   // Ansicht: Szene = translate(tx, ty) scale(k); Punktgröße bleibt in Bildschirm-px.
@@ -226,6 +293,8 @@ export function mapView(planIds, data) {
       im.setAttribute("y", order[j].y - size / 2);
       im.setAttribute("width", size);
       im.setAttribute("height", size);
+      const off = RADIUS[order[j].pur] * 0.75;
+      badges[j].setAttribute("transform", `translate(${order[j].x} ${order[j].y}) scale(${1 / v.k}) translate(${off} ${-off})`);
     });
     view = { ...v };
   };
@@ -273,7 +342,7 @@ export function mapView(planIds, data) {
     picked = i;
     dots.forEach((c, j) => c.classList.toggle("is-selected", order[j].i === i));
     clear(panel);
-    if (i !== null) panel.append(...details(NODES[i], data, () => pick(null)));
+    if (i !== null) panel.append(...details(NODES[i], data, () => pick(null), () => toggleUsed(i)));
   };
   let drag = null;
   viewport.addEventListener("pointerdown", (e) => {
@@ -300,7 +369,10 @@ export function mapView(planIds, data) {
       if (viewport.hasPointerCapture(e.pointerId)) viewport.releasePointerCapture(e.pointerId);
     } else if (e.type === "pointerup") {
       const i = drag.target.getAttribute && drag.target.getAttribute("data-i");
-      pick(i === null || i === undefined ? null : Number(i));
+      const hit = i === null || i === undefined ? null : Number(i);
+      // Umschalt+Klick: Knoten direkt als genutzt markieren bzw. Markierung entfernen.
+      if (hit !== null && e.shiftKey) toggleUsed(hit);
+      else pick(hit);
     }
     drag = null;
     root.classList.remove("is-dragging");

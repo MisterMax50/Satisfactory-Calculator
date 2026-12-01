@@ -42,7 +42,7 @@
 - `js/ui/flow.js` — Reiter „Fluss“: SVG-Graph mit Verschieben, Zoom, Einpassen, Knoten ziehen, Details zum Knoten
 - `map.html` — Kartenseite (Vollbild), geöffnet über „Karte öffnen“ im Rechner
 - `js/map-main.js` — Einstieg der Kartenseite: liest `#lang=…&res=…` aus dem Link
-- `js/ui/map.js` — Kartenseite: Vollbild-Weltkarte (Kartenbild-Kacheln) mit Rohstoffknoten, Optionen und Details als eingeblendete Fenster, Zoom
+- `js/ui/map.js` — Kartenseite: Vollbild-Weltkarte (Kartenbild-Kacheln) mit Rohstoffknoten, Optionen und Details als eingeblendete Fenster, Zoom, genutzte Knoten markieren (localStorage `sfcalc.mapUsed`)
 - `tests/index.html` — Browser-Testrunner (Testliste)
 - `tests/runner.js` — Mini-Testrunner (`test`, `assertEqual`, `assertClose`, `assertThrows`)
 - `tests/example.test.js` — Beispieltest
